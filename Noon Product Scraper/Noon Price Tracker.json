@@ -1,0 +1,2086 @@
+{
+  "name": "Noon Price Tracker",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 6
+            }
+          ]
+        }
+      },
+      "id": "0f3909a5-624c-49b2-8a30-21aed1549191",
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        512,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0",
+          "mode": "list",
+          "cachedResultName": "Noon Product Data",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0/edit#gid=0"
+        },
+        "options": {}
+      },
+      "id": "69330498-5541-4448-913b-b9f7ee9818dd",
+      "name": "Get Products",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        768,
+        416
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LxZLLBmxfQcHiOSI",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Collect all product URLs from the sheet into one Apify input\nconst urls = $input.all()\n  .map(i => String(i.json.url || '').trim())\n  .filter(u => u.startsWith('http'));\n\nif (!urls.length) throw new Error('No product URLs found in the sheet (column \"url\").');\n\nreturn [{ json: { product_urls: urls } }];\n"
+      },
+      "id": "952c9984-ea60-483a-9a1b-a76d3cddbc53",
+      "name": "Build Apify Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1040,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sheet rows (change 'Get Products' if you renamed that node)\nconst rows = $('Get Products').all().map(i => i.json);\n// Apify results coming straight from the previous node\nconst scraped = $input.all().flatMap(i => Array.isArray(i.json) ? i.json : [i.json]);\n\n// SKU is the id in the URL: .../N70298802V/p/\nconst skuFromUrl = (u) => {\n  const m = String(u || '').match(/\\/([A-Za-z0-9]+)\\/p\\/?/);\n  return m ? m[1].toUpperCase() : null;\n};\n\nconst toNum = (v) => {\n  if (v === null || v === undefined || v === '') return null;\n  const n = Number(String(v).replace(/[^0-9.]/g, ''));\n  return Number.isFinite(n) ? n : null;\n};\n\n// Current selling price: the chosen offer's sale_price, else its regular price\nconst currentPrice = (it) => {\n  const offers = (it.variants || []).flatMap(v => v.offers || []);\n  const offer = offers.find(o => o.offer_code === it.offer_code) || offers[0];\n  if (offer) {\n    const p = toNum(offer.sale_price) ?? toNum(offer.price);\n    if (p !== null) return p;\n  }\n  return toNum(it.context && it.context.price);\n};\n\nconst priceBySku = {};\nconst nameBySku = {};\nfor (const it of scraped) {\n  const sku = String(it.sku || skuFromUrl(it.final_url) || '').toUpperCase();\n  const price = currentPrice(it);\n  if (sku && price !== null) {\n    priceBySku[sku] = price;\n    nameBySku[sku] = it.product_title || '';\n  }\n}\n\nif (scraped.length && !Object.keys(priceBySku).length) {\n  throw new Error('No price found. Fields returned: ' + Object.keys(scraped[0]).join(', '));\n}\n\nconst now = new Date().toISOString();\nconst out = [];\nfor (const row of rows) {\n  const sku = skuFromUrl(row.url);\n  const newPrice = sku ? priceBySku[sku] : undefined;\n  if (newPrice === undefined) continue; // not scraped this run\n  const oldPrice = toNum(row.price);\n  out.push({ json: {\n    url: row.url,\n    product_id: row.product_id || sku,\n    name: row.name || nameBySku[sku] || '',\n    old_price: oldPrice,\n    new_price: newPrice,\n    changed: oldPrice === null || oldPrice !== newPrice,\n    last_updated: now,\n  }});\n}\nreturn out;"
+      },
+      "id": "9746de38-3165-452e-9423-bfab57ab61e8",
+      "name": "Compare Prices",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1552,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.changed }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3cf6bd38-6f38-40b8-8fc3-18ef7a17ada4",
+      "name": "Price Changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1808,
+        416
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0",
+          "mode": "list",
+          "cachedResultName": "Noon Product Data",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1lmx4-cvxZUz1QIm3SiImw5m-DnprUrQy1tKHB2vsXs0/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "product_id": "={{ $json.product_id }}",
+            "name": "={{ $json.name }}",
+            "url": "={{ $json.url }}",
+            "last_updated": "={{ $json.last_updated }}",
+            "price": "={{ $json.new_price }}"
+          },
+          "matchingColumns": [
+            "product_id"
+          ],
+          "schema": [
+            {
+              "id": "product_id",
+              "displayName": "product_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "name",
+              "displayName": "name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "url",
+              "displayName": "url",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "price",
+              "displayName": "price",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_updated",
+              "displayName": "last_updated",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "69f7e765-fef3-4f8c-8939-14320efc8d97",
+      "name": "Update Price",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2080,
+        320
+      ],
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "LxZLLBmxfQcHiOSI",
+          "name": "Google Sheets account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "70bc620b-8c08-485a-b235-4c042124c720",
+      "name": "No Change",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        2080,
+        544
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "Run actor and get dataset",
+        "actorId": {
+          "__rl": true,
+          "value": "CJKo0QClxWRfdoDbn",
+          "mode": "list",
+          "cachedResultName": "Noon Product Scraper (saswave/noon-product-scraper)",
+          "cachedResultUrl": "https://console.apify.com/actors/CJKo0QClxWRfdoDbn/input"
+        },
+        "customBody": "{\n    \"max_pages\": 1,\n    \"search_urls\": [\n        \"https://www.noon.com/egypt-en/new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight/N70298802V/p/?o=cb4dc97ddde626ee\",\n        \"https://www.noon.com/egypt-en/65-inch-4k-smart-qled-tv-webos-25-a-grade-panel-built-in-digital-tuner-frameless-design-wi-fi-bluetooth-ethernet-ar-65-q9ws/ZFBC040F2B0894F949337Z/p/?o=cb973ab00594acbe\"\n    ]\n}",
+        "timeout": {},
+        "memory": 4096,
+        "maxTotalChargeUsd": {},
+        "authentication": "apifyOAuth2Api"
+      },
+      "type": "@apify/n8n-nodes-apify.apify",
+      "typeVersion": 2,
+      "position": [
+        1264,
+        416
+      ],
+      "id": "ae78d103-c927-48f1-9c03-985c2129f66b",
+      "name": "Scrape Noon (Apify)",
+      "credentials": {
+        "apifyOAuth2Api": {
+          "id": "wKx1wNoCkTCcSEI5",
+          "name": "Apify account"
+        }
+      }
+    }
+  ],
+  "pinData": {
+    "Scrape Noon (Apify)": [
+      {
+        "json": {
+          "sku": "ZFBC040F2B0894F949337Z",
+          "breadcrumbs": [
+            {
+              "code": "",
+              "name": "Home"
+            },
+            {
+              "code": "electronics-and-mobiles",
+              "name": "Electronics & Mobiles"
+            },
+            {
+              "code": "electronics-and-mobiles/television-and-video",
+              "name": "Television & Video"
+            },
+            {
+              "code": "electronics-and-mobiles/television-and-video/televisions",
+              "name": "Televisions"
+            }
+          ],
+          "product_title": "65-Inch 4K Smart QLED TV, WebOS 25, A+ Grade Panel, Built-In Digital Tuner, Frameless Design, Wi-Fi, Bluetooth & Ethernet – AR-65-Q9WS",
+          "brand": "Arion",
+          "brand_code": "arion",
+          "brand_link": "/arion",
+          "long_description": "<p>Elevate&nbsp;your&nbsp;viewing&nbsp;experience&nbsp;with&nbsp;the&nbsp;Arion&nbsp;65-Inch&nbsp;<strong>4K&nbsp;UHD&nbsp;</strong>Smart&nbsp;<strong>QLED&nbsp;</strong>TV.&nbsp;</p><p>Its&nbsp;<strong>Quantum&nbsp;Dot&nbsp;</strong>display&nbsp;combines&nbsp;3840&nbsp;×&nbsp;2160&nbsp;resolution&nbsp;with&nbsp;a&nbsp;5000:1&nbsp;contrast&nbsp;ratio&nbsp;for&nbsp;vivid,&nbsp;detailed&nbsp;picture&nbsp;quality.&nbsp;</p><p>Powered&nbsp;by&nbsp;<strong>WebOS&nbsp;25&nbsp;</strong>and&nbsp;a&nbsp;<strong>Quad-Core&nbsp;ARM&nbsp;CA73&nbsp;1.3GHz</strong>&nbsp;processor,&nbsp;the&nbsp;TV&nbsp;provides&nbsp;smooth&nbsp;navigation&nbsp;with&nbsp;access&nbsp;to&nbsp;Netflix&nbsp;and&nbsp;YouTube.&nbsp;</p><p>A&nbsp;<strong>built-in&nbsp;digital&nbsp;and&nbsp;analog&nbsp;tuner&nbsp;</strong>supports&nbsp;DVB-T2/C/S2&nbsp;+&nbsp;ATV&nbsp;and&nbsp;stores&nbsp;up&nbsp;to&nbsp;3000&nbsp;channels.&nbsp;</p><p>Dual-band&nbsp;<strong>Wi-Fi</strong>,&nbsp;<strong>Bluetooth&nbsp;5.0</strong>,&nbsp;<strong>Ethernet</strong>,&nbsp;<strong>3&nbsp;HDMI&nbsp;</strong>ports,&nbsp;and&nbsp;<strong>2&nbsp;USB&nbsp;ports&nbsp;</strong>provide&nbsp;flexible&nbsp;connectivity,&nbsp;while&nbsp;the&nbsp;frameless&nbsp;design&nbsp;and&nbsp;built-in&nbsp;<strong>20W&nbsp;stereo&nbsp;speakers&nbsp;</strong>complete&nbsp;the&nbsp;home&nbsp;entertainment&nbsp;experience.</p><p></p><p>-<strong>65-Inch&nbsp;QLED&nbsp;4K&nbsp;UHD&nbsp;Display</strong>:&nbsp;3840&nbsp;×&nbsp;2160&nbsp;resolution&nbsp;with&nbsp;<strong>Quantum&nbsp;Dot&nbsp;</strong>technology&nbsp;and&nbsp;5000:1&nbsp;contrast&nbsp;ratio&nbsp;for&nbsp;rich,&nbsp;vivid&nbsp;picture&nbsp;quality.</p><p>-<strong>WebOS&nbsp;25&nbsp;</strong>Smart&nbsp;Platform:&nbsp;Fast,&nbsp;smooth&nbsp;smart-TV&nbsp;experience&nbsp;with&nbsp;access&nbsp;to&nbsp;Netflix&nbsp;and&nbsp;YouTube.</p><p>-<strong>Built-In&nbsp;Digital&nbsp;&amp;&nbsp;Analog&nbsp;Tuner</strong>:&nbsp;Supports&nbsp;DVB-T2/C/S2&nbsp;+&nbsp;ATV&nbsp;and&nbsp;stores&nbsp;up&nbsp;to&nbsp;3000&nbsp;channels,&nbsp;so&nbsp;you&nbsp;can&nbsp;watch&nbsp;live&nbsp;TV&nbsp;without&nbsp;an&nbsp;external&nbsp;receiver.</p><p>-<strong>Smooth&nbsp;Smart&nbsp;Performance</strong>:&nbsp;<strong>Quad-Core&nbsp;ARM&nbsp;CA73&nbsp;</strong>processor&nbsp;at&nbsp;<strong>1.3GHz&nbsp;</strong>with&nbsp;IMG&nbsp;GPU&nbsp;for&nbsp;responsive&nbsp;navigation&nbsp;and&nbsp;streaming.</p><p>-<strong>Flexible&nbsp;Connectivity</strong>:&nbsp;Dual-Band&nbsp;Wi-Fi&nbsp;(2.4GHz/5GHz),&nbsp;Bluetooth&nbsp;5.0&nbsp;and&nbsp;Ethernet&nbsp;for&nbsp;flexible&nbsp;wireless&nbsp;or&nbsp;wired&nbsp;connectivity.</p><p>-<strong>3&nbsp;HDMI&nbsp;+&nbsp;2&nbsp;USB&nbsp;Ports</strong>:&nbsp;Connect&nbsp;receivers,&nbsp;consoles,&nbsp;storage&nbsp;devices,&nbsp;and&nbsp;other&nbsp;compatible&nbsp;equipment;&nbsp;HDMI&nbsp;supports&nbsp;ARC/CEC.</p><p>-<strong>20W&nbsp;Stereo&nbsp;Sound</strong>:&nbsp;Built-in&nbsp;10W&nbsp;×&nbsp;2&nbsp;speakers&nbsp;deliver&nbsp;clear,&nbsp;room-filling&nbsp;everyday&nbsp;TV&nbsp;and&nbsp;streaming&nbsp;audio.</p><p>-<strong>Frameless&nbsp;Design&nbsp;&amp;&nbsp;Wide&nbsp;Viewing</strong>:&nbsp;Sleek&nbsp;frameless&nbsp;design&nbsp;with&nbsp;a&nbsp;178°/178°&nbsp;wide&nbsp;viewing&nbsp;angle&nbsp;keeps&nbsp;the&nbsp;focus&nbsp;on&nbsp;the&nbsp;65-inch&nbsp;screen.</p>",
+          "feature_bullets": [
+            "WebOS 25 Operating System: Fast and smooth Smart TV experience with access to Netflix, YouTube.",
+            "Built-in Digital & Analog Tuner: Supports DVB-T2/C/S2 and ATV, with storage for up to 3000 channels without the need for an external receiver.",
+            "Fast & Smooth Smart Performance: Quad-Core ARM CA73 processor with a 1.3GHz clock speed and IMG graphics processor.",
+            "Multiple Connectivity Options: Dual-band 2.4GHz/5GHz Wi-Fi, Bluetooth 5.0, and Ethernet.",
+            "3 HDMI + 2 USB Ports: Connect receivers, gaming consoles, storage devices, and compatible peripherals, with ARC/CEC support.",
+            "20W Stereo Sound: Two built-in 10W speakers deliver clear sound for viewing and streaming.",
+            "Frameless Design & Wide Viewing Angle: Modern frameless design with a 178° horizontal and 178° vertical viewing angle."
+          ],
+          "specifications": [
+            {
+              "name": "CPU Speed",
+              "code": "processor_speed",
+              "value": "1.3 GHz",
+              "value_code": 1.3
+            },
+            {
+              "name": "Format",
+              "code": "video_format",
+              "value": "4K Ultra HD",
+              "value_code": "4k_ultra_hd"
+            },
+            {
+              "name": "Product Weight",
+              "code": "product_weight",
+              "value": "12.5 KG",
+              "value_code": 12.5
+            },
+            {
+              "name": "Screen Size",
+              "code": "screen_size",
+              "value": "65 in",
+              "value_code": 65
+            },
+            {
+              "name": "Version",
+              "code": "version",
+              "value": "Egypt Version",
+              "value_code": "egypt_version"
+            },
+            {
+              "name": "Color",
+              "code": "colour_name",
+              "value": "Black",
+              "value_code": "Black"
+            },
+            {
+              "name": "Display Type",
+              "code": "display_type",
+              "value": "QLED",
+              "value_code": "qled"
+            },
+            {
+              "name": "Operating System",
+              "code": "operating_system",
+              "value": "WebOS",
+              "value_code": "webos"
+            },
+            {
+              "name": "CPU Brand",
+              "code": "processor_brand",
+              "value": "ARM",
+              "value_code": "arm"
+            },
+            {
+              "name": "Item Condition",
+              "code": "mobile_item_condition",
+              "value": "New",
+              "value_code": "new"
+            },
+            {
+              "name": "Features",
+              "code": "audio_video_feature",
+              "value": "Wi-Fi, USB, Internet, HDMI, Amplifier",
+              "value_code": null
+            },
+            {
+              "name": "Viewing Distance",
+              "code": "ideal_viewing_distance",
+              "value": "4.1 m",
+              "value_code": "4_1_m"
+            },
+            {
+              "name": "Model Name",
+              "code": "model_name",
+              "value": "AR-65-Q9WS",
+              "value_code": "AR-65-Q9WS"
+            },
+            {
+              "name": "Model Number",
+              "code": "model_number",
+              "value": "AR-65-Q9WS",
+              "value_code": "AR-65-Q9WS"
+            },
+            {
+              "name": "Model Year",
+              "code": "model_year",
+              "value": "2026",
+              "value_code": "2026"
+            },
+            {
+              "name": "Number of Cores",
+              "code": "number_of_cores",
+              "value": "Quad Core",
+              "value_code": "quad_core"
+            },
+            {
+              "name": "Number of HDMI Ports",
+              "code": "number_of_hdmi_ports",
+              "value": "3",
+              "value_code": "3"
+            },
+            {
+              "name": "Processor Name",
+              "code": "processor_name",
+              "value": "Quad core 1.3 GHz",
+              "value_code": "quad_core_1_3_ghz"
+            },
+            {
+              "name": "Product Height",
+              "code": "product_height",
+              "value": "830.9 mm",
+              "value_code": 830.9
+            },
+            {
+              "name": "Product Length",
+              "code": "product_length",
+              "value": "1444.3 mm",
+              "value_code": 1444.3
+            },
+            {
+              "name": "Product Width",
+              "code": "product_width_depth",
+              "value": "75.3 mm",
+              "value_code": 75.3
+            },
+            {
+              "name": "Smart Function",
+              "code": "smart_functionality",
+              "value": "Smart",
+              "value_code": "smart"
+            },
+            {
+              "name": "Streaming Services",
+              "code": "streaming_services",
+              "value": "Netflix,YouTube,Disney+,Apple Tv+,Starzplay Arabia,Osn Streaming,Mbc Shahid,Viu,Sonyliv,HBO Max",
+              "value_code": "netflix_you_tube_disney_apple_tv_starzplay_arabia_osn_streaming_mbc_shahid_viu_sonyliv_hbo_max"
+            },
+            {
+              "name": "What's In The Box",
+              "code": "whats_in_the_box",
+              "value": "Television, Magic Remote Control, User Manual",
+              "value_code": "Television, Magic Remote Control, User Manual"
+            }
+          ],
+          "image_keys": [
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/a1255462-ec68-41db-bc01-d8d3abf565db",
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/2c827954-0ad0-4881-b404-c6af706547b0",
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107436/c704c00e-6710-4e64-9ab1-07a39e0f65ca",
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/2a911af4-9d91-4780-a405-8a9327d42bb1",
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/a9c9bc0a-6995-434a-983c-81fe89e09174",
+            "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107258/7549825d-26f9-450b-a653-3d51c779d9d0"
+          ],
+          "image_urls": [
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/a1255462-ec68-41db-bc01-d8d3abf565db.jpg",
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/2c827954-0ad0-4881-b404-c6af706547b0.jpg",
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107436/c704c00e-6710-4e64-9ab1-07a39e0f65ca.jpg",
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/2a911af4-9d91-4780-a405-8a9327d42bb1.jpg",
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/a9c9bc0a-6995-434a-983c-81fe89e09174.jpg",
+            "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107258/7549825d-26f9-450b-a653-3d51c779d9d0.jpg"
+          ],
+          "sizing_guide": null,
+          "occasion_code": null,
+          "fashion_department_code": null,
+          "aug_reality_ios_ae": null,
+          "is_collection_eligible": false,
+          "collection_eligible_text": null,
+          "brand_rating": {
+            "value": 3.9
+          },
+          "estimated_delivery_city": "144",
+          "offer_code": "cb973ab00594acbe",
+          "variants": [
+            {
+              "sku": "ZFBC040F2B0894F949337Z-1",
+              "variant": "",
+              "offers": [
+                {
+                  "offer_code": "cb973ab00594acbe",
+                  "sku_config": "ZFBC040F2B0894F949337Z",
+                  "sku": "ZFBC040F2B0894F949337Z-1",
+                  "url": "65-inch-4k-smart-qled-tv-webos-25-a-grade-panel-built-in-digital-tuner-frameless-design-wi-fi-bluetooth-ethernet-ar-65-q9ws",
+                  "id_product_fulltype": 8370,
+                  "stock": 3,
+                  "stock_minimum_quantity": 1,
+                  "price": 28500,
+                  "sale_price": 23999,
+                  "is_bestseller": false,
+                  "filter_keys": "8,15,2453,2636,2690,2971,2996,3014,3039,3040,3434,3455,3784,3789,3802,4287,5864,5868,5881,5882,5887,5898,5924,6647,7475,7959,7960,8039,8412,8678,9392,9654,10194,2000718,2000741,2004035,2004789,2005178,2005513,2005935,2006259,2006410,2010594,2012256,2012720,2012876,2012994,2013205,2013580,2013581,2013911,2013916,2015873,2015994,2015996,2016500,2016645,2017180,2017395,2017615,2017830,2018413,2020465,2021113,2021757,2024932,2029765,2031153,2032414,2033209,2033720,2035864,2036751,2037589,2037813,2038991,2041398,2041692,2041776,2043318,2043607,2044104,2045065,2046777,2048677,2049291,2050086,2050105,2051507,2051508,2052554,2053576,2054976,2055697,2055699,2055782,2056424,2056558,2057283,2057680,2057771,2057781",
+                  "is_returnable": false,
+                  "return_policy": {
+                    "code": "nonreturnable_standard",
+                    "text": "This item is not eligible for return",
+                    "url": "https://www.noon.com/en-eg/return-policy"
+                  },
+                  "note": "",
+                  "is_buyable": true,
+                  "has_crazy_deal": false,
+                  "flags": [
+                    "nano",
+                    "quick_atc",
+                    "fbn"
+                  ],
+                  "estimated_delivery": "Get it by <b>2 Dec</b>",
+                  "estimated_delivery_date": "12-02-2026, 18:00:00",
+                  "estimated_delivery_expires": "2026-12-01T02:00Z",
+                  "estimated_delivery_time_slot": "",
+                  "shipping_preference": {},
+                  "shipping_preferences_vip": [],
+                  "delivery_icon": "",
+                  "shipping_fee_message": "",
+                  "warranty_code": "24_month_brand",
+                  "warranty": "2 year manufacturer warranty",
+                  "buying_info": {
+                    "tone": "caution",
+                    "header": {
+                      "title": "<b>Know before</b> you buy",
+                      "subtitle": "Check what is covered with item"
+                    },
+                    "tiles": [],
+                    "list": {
+                      "items": [
+                        {
+                          "code": "returns",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/aftersales/pdp_v2/non_returnable_compact_f.png"
+                          },
+                          "text": "This item is not eligible for return",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/return-policy/v2/details?policy_code=nonreturnable_standard"
+                          }
+                        },
+                        {
+                          "code": "wty",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/afs/warranty-claims/icons/check-shield-filled.png"
+                          },
+                          "text": "2 year manufacturer warranty",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/warranty/policy/v2/offer?offer_code=cb973ab00594acbe"
+                          }
+                        },
+                        {
+                          "code": "cod",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/pdp/buyingInfo/cod.png"
+                          },
+                          "text": "Cash on Delivery"
+                        }
+                      ]
+                    }
+                  },
+                  "emi_value": false,
+                  "payments": [
+                    "valu"
+                  ],
+                  "bnplMaxInstallments": {
+                    "valu": "Pay 6 monthly payments of EGP 3,999.83."
+                  },
+                  "foupon_message": null,
+                  "discount_canonical_url": "/eg-nov26-tv-800",
+                  "discount_code_display_text": "CODE: TV800",
+                  "discount_tag_code": "TV800",
+                  "discount_tag_detail": "800 EGP off on orders over 800 EGP",
+                  "discount_tag_terms": [
+                    "Coupon valid 2 times",
+                    "Max discount is 800 EGP",
+                    "Coupon valid on selected noon express items"
+                  ],
+                  "discount_tag_title": "800 EGP off",
+                  "discount_tags": [
+                    {
+                      "discount_canonical_url": "/eg-nov26-tv-800",
+                      "discount_code_display_text": "CODE: TV800",
+                      "discount_tag_code": "TV800",
+                      "discount_tag_title": "800 EGP off",
+                      "discount_tag_detail": "800 EGP off on orders over 800 EGP",
+                      "discount_tag_terms": [
+                        "Coupon valid 2 times",
+                        "Max discount is 800 EGP",
+                        "Coupon valid on selected noon express items"
+                      ],
+                      "discount_tag_autoapplied": false
+                    }
+                  ],
+                  "store_name": "ARION",
+                  "partner_code": "p-14255",
+                  "partner_ratings_sellerlab": {
+                    "as_described_rate": 70,
+                    "positive_seller_rating": 59,
+                    "partner_rating": 3.4,
+                    "num_of_rating": 411,
+                    "badges": [],
+                    "metrics": [
+                      {
+                        "color": "#82AE04",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/product_as_described.png",
+                        "metric": "as_described_rate",
+                        "title": "Item as shown",
+                        "value": 70
+                      },
+                      {
+                        "color": "#2BB202",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/partner_icon.png",
+                        "metric": "partner_since",
+                        "title": "Partner since",
+                        "value": 7
+                      }
+                    ]
+                  },
+                  "assets": {
+                    "logo": "https://p.nooncdn.com/reviews-partners/partner_assets/14255/logo_eg_1762435160.8676546.png"
+                  },
+                  "freebies": [],
+                  "is_freebie": false,
+                  "nudges": [],
+                  "deal_tag": {
+                    "tag_color": "#E11224",
+                    "tag_text_color": "#FFFFFF",
+                    "text": "Yellow Friday Deal💛"
+                  },
+                  "was_price_source": null,
+                  "offer_badges": [
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/ff7c3e88-23de-44a6-8677-63347335d040.png",
+                      "title": "Cash on \nDelivery"
+                    },
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/a7e2de82-9b1f-41a2-8929-29974fb30ad1.png",
+                      "title": "Secure\nTransaction"
+                    }
+                  ],
+                  "seller_ratings": [],
+                  "partner_ratings": [],
+                  "refund_2x": {
+                    "logo_url": "",
+                    "new_logo_url": ""
+                  },
+                  "personalized_product_data": null,
+                  "atc_cta": {
+                    "isDisabled": false,
+                    "message": "",
+                    "title": "ADD TO CART"
+                  },
+                  "bundle": null,
+                  "has_extended_warranty": false,
+                  "is_buy_now_enabled": false,
+                  "key_highlights": "QLED <divider> | </divider> 65\"",
+                  "payment_offers": {
+                    "title": "Payment Discount",
+                    "items": [
+                      {
+                        "name": "valu",
+                        "message": "Pay 6 monthly payments of EGP 3,999.83.",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/51290e0b-a296-4fcc-98ea-3ad1b90fcdf3.png",
+                        "action": {
+                          "type": ""
+                        }
+                      },
+                      {
+                        "name": "emi",
+                        "message": "Buy now, pay in monthly installments later with select cards.<a><b> View details</b></a>",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/ddfe1343-e0bb-4b05-9ab4-9a564f8cd5d8.png",
+                        "action": {
+                          "type": "emi"
+                        }
+                      }
+                    ]
+                  },
+                  "wishlist_data": {
+                    "sku_cfg": "ZFBC040F2B0894F949337Z",
+                    "sku": "ZFBC040F2B0894F949337Z-1",
+                    "ofr_cd": "cb973ab00594acbe",
+                    "img_url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/a1255462-ec68-41db-bc01-d8d3abf565db.jpg",
+                    "pft_id": 8370,
+                    "cat_id": 17399,
+                    "gift_reg_eligible": true
+                  }
+                }
+              ]
+            }
+          ],
+          "attachments": {},
+          "groups": [],
+          "fbt_offers": [
+            {
+              "sku": "N50799589A",
+              "image_key": "v1631254301/N50799589A_1",
+              "image_url": "https://f.nooncdn.com/p/v1631254301/N50799589A_1.jpg",
+              "url": "modern-tv-stand-shelf-brown-135x24x15cm",
+              "title": "Modern TV Stand Shelf Brown 135x24x15cm",
+              "brand": "MODERN HOME",
+              "offer_code": "de7716312a70b29b",
+              "price": 500,
+              "sale_price": 429,
+              "flags": [
+                "fbn",
+                "quick_atc",
+                "free_delivery_eligible",
+                "nano"
+              ]
+            },
+            {
+              "sku": "N70174816V",
+              "image_key": "pzsku/ZBFB36758CFA4F97DB4C6Z/45/_/1772091118/256ccae4-212b-4629-8e21-2ebb35fe8b3e",
+              "image_url": "https://f.nooncdn.com/p/pzsku/ZBFB36758CFA4F97DB4C6Z/45/_/1772091118/256ccae4-212b-4629-8e21-2ebb35fe8b3e.jpg",
+              "url": "b-series-soundbar-b450f-2-1-ch-subwoofer-2-1ch-sound-dolby-audio-dts-virtual-x-bass-boost-adaptive-sound-2025-uae-version-hw-b450f-zn-titan-black",
+              "title": "B-series Soundbar, B450F, 2.1 ch, Subwoofer, 2.1ch Sound, Dolby Audio / DTS Virtual:X, Bass Boost, Adaptive Sound (2025 - UAE Version) HW-B450F/ZN Titan Black",
+              "brand": "Samsung",
+              "offer_code": "b6c744433afd928e",
+              "price": 21249,
+              "sale_price": 7500,
+              "flags": [
+                "fbn",
+                "quick_atc",
+                "free_delivery_eligible",
+                "nano"
+              ]
+            }
+          ],
+          "rich_content": [
+            {
+              "modules": [
+                {
+                  "banners": [
+                    {
+                      "imageUrl": "https://a.nooncdn.com/cms/pages/20261004/109706823f664eff8f19ab4103f947d3.jpg?width=2000"
+                    }
+                  ],
+                  "numPerRow": 1,
+                  "outerSpacing": {
+                    "bottom": 0,
+                    "top": 10
+                  },
+                  "type": "bannerModule"
+                }
+              ]
+            }
+          ],
+          "buying_options": [],
+          "category_code": "electronics-and-mobiles",
+          "shipping_banner_details": {
+            "marketplace": [
+              "Free shipping is applicable on noon express orders over 200 EGP. 20 EGP shipping fee will be applied at checkout when the order value is less than 200 EGP.",
+              "Up to 25 EGP shipping fee will be applied per seller on all market items. This per-seller fee will depend on the order subtotal from each seller as follows: EGP 25 if seller subtotal is less than EGP 200; EGP 12.5 if the seller subtotal is between EGP 200 and EGP 600; and EGP 0 if the seller subtotal is greater than EGP 600. This fee applies even if your order includes both noon express & market items.",
+              "Shipping fee will be applied on bulky items."
+            ]
+          },
+          "context": {
+            "brandCode": "arion",
+            "category": "",
+            "categories": [
+              "electronics-and-mobiles/television-and-video/televisions"
+            ],
+            "skuConfig": "ZFBC040F2B0894F949337Z",
+            "sku": "ZFBC040F2B0894F949337Z-1",
+            "price": 23999,
+            "offerCode": "cb973ab00594acbe",
+            "rawQuery": "o=cb973ab00594acbe"
+          },
+          "variants_text": null,
+          "media_gallery": {
+            "gallery_tabs": [
+              {
+                "label": "seller",
+                "text": "Product Images",
+                "start_position": 0
+              }
+            ],
+            "items": [
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/a1255462-ec68-41db-bc01-d8d3abf565db",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/a1255462-ec68-41db-bc01-d8d3abf565db.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/2c827954-0ad0-4881-b404-c6af706547b0",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107454/2c827954-0ad0-4881-b404-c6af706547b0.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107436/c704c00e-6710-4e64-9ab1-07a39e0f65ca",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107436/c704c00e-6710-4e64-9ab1-07a39e0f65ca.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/2a911af4-9d91-4780-a405-8a9327d42bb1",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/2a911af4-9d91-4780-a405-8a9327d42bb1.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/a9c9bc0a-6995-434a-983c-81fe89e09174",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107288/a9c9bc0a-6995-434a-983c-81fe89e09174.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/ZFBC040F2B0894F949337Z/45/_/1791107258/7549825d-26f9-450b-a653-3d51c779d9d0",
+                "url": "https://f.nooncdn.com/p/pzsku/ZFBC040F2B0894F949337Z/45/_/1791107258/7549825d-26f9-450b-a653-3d51c779d9d0.jpg",
+                "label": "seller"
+              }
+            ],
+            "magic_lens_enabled": false
+          },
+          "magic_lens_enabled": false,
+          "best_seller": {
+            "best_seller_explore_cta": {
+              "icon_url": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/cbs.png",
+              "title": "<b>Explore other bestsellers</b> in <br><b><a>Televisions</b></a>",
+              "link_url": "/best-sellers/televisions",
+              "category_code": "Televisions"
+            }
+          },
+          "show_variant_overlay": false,
+          "ai_overview": {
+            "title": {
+              "text": "Summarised by noon AI",
+              "gradient": [
+                "rgba(65, 70, 206, 0.92)",
+                "#BF3DEB",
+                "rgba(65, 70, 206, 0.92)",
+                "#BF3DEB"
+              ]
+            },
+            "background": {
+              "type": "gradient",
+              "colors": [
+                "#F7F7FF",
+                "#FFF7FE"
+              ]
+            },
+            "item_icon_url": "https://f.nooncdn.com/s/misc/test/storefront/star.png",
+            "items": [
+              {
+                "title": "Flexible Connectivity",
+                "description": "Dual-band Wi-Fi and Bluetooth 5.0 enable versatile wireless and wired networking."
+              },
+              {
+                "title": "Built-in Tuner",
+                "description": "Integrated digital and analog support allows watching live channels without receivers."
+              },
+              {
+                "title": "Vivid QLED Display",
+                "description": "Quantum Dot technology delivers rich picture quality with high contrast ratios."
+              },
+              {
+                "title": "Large 65in Screen",
+                "description": "Expansive viewing area features a modern frameless design for immersive entertainment."
+              }
+            ]
+          },
+          "final_url": "https://www.noon.com/egypt-en/65-inch-4k-smart-qled-tv-webos-25-a-grade-panel-built-in-digital-tuner-frameless-design-wi-fi-bluetooth-ethernet-ar-65-q9ws/ZFBC040F2B0894F949337Z/p/?o=cb973ab00594acbe",
+          "scraped_at": "2026-11-30 14:55:43.662604+00:00"
+        }
+      },
+      {
+        "json": {
+          "sku": "N70298802V",
+          "breadcrumbs": [
+            {
+              "code": "",
+              "name": "Home"
+            },
+            {
+              "code": "electronics-and-mobiles",
+              "name": "Electronics & Mobiles"
+            },
+            {
+              "code": "electronics-and-mobiles/computers-and-accessories",
+              "name": "Computers & Accessories"
+            },
+            {
+              "code": "electronics-and-mobiles/computers-and-accessories/computers-new",
+              "name": "Computers"
+            },
+            {
+              "code": "electronics-and-mobiles/computers-and-accessories/computers-new/laptops",
+              "name": "Laptops"
+            },
+            {
+              "code": "electronics-and-mobiles/computers-and-accessories/computers-new/laptops/ai-laptops",
+              "name": "AI Laptops"
+            }
+          ],
+          "product_title": "New 2026 MacBook Air MDVH4 | 15 Inch Display | Apple M5 Air | 10-Core CPU 10-Core GPU | 16GB RAM | 512GB SSD | macOS | English Keyboard | International Version | Midnight",
+          "brand": "Apple",
+          "brand_code": "apple",
+          "brand_link": "/apple",
+          "long_description": "<p>Designed for those who want more screen and power, the new 2026 MacBook Air features a larger 15-inch display and the powerful Apple M5 chip with a 10-core CPU and GPU. With 16GB RAM and a 512GB SSD, it offers a perfect balance of performance and portability. The macOS experience, combined with its elegant Midnight finish, makes it ideal for productivity, creativity, and entertainment on the go.</p>",
+          "feature_bullets": [
+            "International version: Can be from any country such as India, USA, Hong Kong, etc. (other than UAE)",
+            "35W or 30W Dual USB-C Port Compact Power Adapter",
+            "Power adapter configuration may vary by region of origin",
+            "Magic Keyboard with Touch ID",
+            "35W Dual USB-C Port Compact Power Adapter"
+          ],
+          "specifications": [
+            {
+              "name": "CPU Speed",
+              "code": "processor_speed",
+              "value": "2.4 GHz",
+              "value_code": 2.4
+            },
+            {
+              "name": "RAM Size",
+              "code": "ram_size",
+              "value": "16 GB",
+              "value_code": 16
+            },
+            {
+              "name": "Internal Memory",
+              "code": "internal_memory",
+              "value": "512 GB",
+              "value_code": 512
+            },
+            {
+              "name": "Screen Size",
+              "code": "screen_size",
+              "value": "15 in",
+              "value_code": 15
+            },
+            {
+              "name": "Version",
+              "code": "version",
+              "value": "International Version",
+              "value_code": "international_version"
+            },
+            {
+              "name": "Display Resolution",
+              "code": "display_resolution",
+              "value": "1920x1080",
+              "value_code": "1920x1080"
+            },
+            {
+              "name": "Color",
+              "code": "colour_name",
+              "value": "Midnight",
+              "value_code": "Midnight"
+            },
+            {
+              "name": "Display Type",
+              "code": "display_type",
+              "value": "Liquid Retina XDR",
+              "value_code": "liquid_retina_xdr"
+            },
+            {
+              "name": "Resolution",
+              "code": "display_resolution_type",
+              "value": "Full HD",
+              "value_code": "full_hd"
+            },
+            {
+              "name": "Battery Life",
+              "code": "average_battery_life",
+              "value": "16 Hours",
+              "value_code": "16_hours"
+            },
+            {
+              "name": "Type",
+              "code": "storage_type",
+              "value": "SSD",
+              "value_code": "ssd"
+            },
+            {
+              "name": "OS Version",
+              "code": "operating_system_version",
+              "value": "macOS Sequoia",
+              "value_code": "macos_sequoia"
+            },
+            {
+              "name": "Operating System",
+              "code": "operating_system",
+              "value": "macOS",
+              "value_code": "macos"
+            },
+            {
+              "name": "Model Series",
+              "code": "model_series",
+              "value": "Apple MacBook Air",
+              "value_code": "apple_macbook_air"
+            },
+            {
+              "name": "AI Ready",
+              "code": "ai_ready",
+              "value": "Apple Intelligence",
+              "value_code": "apple_intelligence"
+            },
+            {
+              "name": "External Graphics",
+              "code": "external_graphics",
+              "value": "Integrated",
+              "value_code": "integrated"
+            },
+            {
+              "name": "HDMI Output",
+              "code": "hdmi_output",
+              "value": "Yes",
+              "value_code": "Yes"
+            },
+            {
+              "name": "Model Name",
+              "code": "model_name",
+              "value": "MacBook Air",
+              "value_code": "MacBook Air"
+            },
+            {
+              "name": "Model Number",
+              "code": "model_number",
+              "value": "MDVH4ZS/A / A3448 / MDVH4LL/A MDVH4HN/A",
+              "value_code": "MDVH4ZS/A / A3448 / MDVH4LL/A MDVH4HN/A"
+            },
+            {
+              "name": "Number of Cores",
+              "code": "number_of_cores",
+              "value": "16-Core",
+              "value_code": "16_core"
+            },
+            {
+              "name": "Number of HDMI Ports",
+              "code": "number_of_hdmi_ports",
+              "value": "1",
+              "value_code": "1"
+            },
+            {
+              "name": "Processor Version",
+              "code": "processor_version",
+              "value": "Apple M5 Air | 10-Core CPU 10-Core GPU",
+              "value_code": "Apple M5 Air | 10-Core CPU 10-Core GPU"
+            },
+            {
+              "name": "Processor Version Number/Generation",
+              "code": "processor_version_number_generation",
+              "value": "Not Applicable",
+              "value_code": "Not Applicable"
+            },
+            {
+              "name": "Processor Version Number/Generation",
+              "code": "processor_version_number_generation_new",
+              "value": "Not Applicable",
+              "value_code": "not_applicable"
+            },
+            {
+              "name": "RAM Type",
+              "code": "ram_type",
+              "value": "DDR4",
+              "value_code": "ddr4"
+            },
+            {
+              "name": "SD Card Slot",
+              "code": "sd_card_slot",
+              "value": "Yes",
+              "value_code": "Yes"
+            },
+            {
+              "name": "Specific Usage",
+              "code": "specific_usage",
+              "value": "Daily Use, Student, Content Creation",
+              "value_code": null
+            }
+          ],
+          "image_keys": [
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/60c44557-36e7-4598-b3d4-ff029f8d408d",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/18b80ccb-3f3e-4e0f-8730-e9b3790cd10c",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/b4dbfbf1-ee7a-4758-84de-a76a0819cd1a",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/ecf5eb54-0b17-4e9f-aa1b-ac79153f3dff",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/90ba48c4-bfab-4a1a-8844-9de3409314bb",
+            "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/0caab738-5e74-496e-9fcd-de3d1c30c0fa"
+          ],
+          "image_urls": [
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/60c44557-36e7-4598-b3d4-ff029f8d408d.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/18b80ccb-3f3e-4e0f-8730-e9b3790cd10c.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/b4dbfbf1-ee7a-4758-84de-a76a0819cd1a.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/ecf5eb54-0b17-4e9f-aa1b-ac79153f3dff.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/90ba48c4-bfab-4a1a-8844-9de3409314bb.jpg",
+            "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/0caab738-5e74-496e-9fcd-de3d1c30c0fa.jpg"
+          ],
+          "sizing_guide": null,
+          "occasion_code": null,
+          "fashion_department_code": null,
+          "aug_reality_ios_ae": null,
+          "is_collection_eligible": true,
+          "collection_eligible_text": "Free delivery on Locker/Pickup",
+          "product_rating": {
+            "count": 935,
+            "value": 4.6
+          },
+          "estimated_delivery_city": "144",
+          "offer_code": "cb4dc97ddde626ee",
+          "variants": [
+            {
+              "sku": "N70298802V-1",
+              "variant": "",
+              "offers": [
+                {
+                  "offer_code": "cb4dc97ddde626ee",
+                  "sku_config": "N70298802V",
+                  "sku": "N70298802V-1",
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "id_product_fulltype": 4850,
+                  "stock": 2,
+                  "stock_minimum_quantity": 1,
+                  "price": 90160,
+                  "sale_price": null,
+                  "is_bestseller": false,
+                  "filter_keys": "8,1239,2181,2453,2636,2690,2996,3014,3040,3784,3789,3802,4287,5864,5868,5881,5882,5887,6647,8039,10065,10194,2004789,2005513,2005935,2006410,2008430,2012256,2012720,2012994,2013205,2013911,2015047,2016500,2016645,2017395,2017615,2018413,2020465,2021113,2024932,2029326,2029765,2031153,2032327,2032634,2033209,2035864,2036751,2043607,2044104,2044469,2045065,2045632,2049291,2052875,2052876,2053451,2054561,2055092,2056019,2056390,2057564,2057642,2057771,2057777",
+                  "is_returnable": true,
+                  "return_policy": {
+                    "code": "returnable_standard",
+                    "text": "Easy and Hassle Free Returns",
+                    "url": "https://www.noon.com/en-eg/return-policy"
+                  },
+                  "note": "",
+                  "is_buyable": true,
+                  "has_crazy_deal": false,
+                  "flags": [
+                    "nano",
+                    "quick_atc",
+                    "marketplace",
+                    "free_delivery_eligible"
+                  ],
+                  "estimated_delivery": "Get it by <b>10 Dec</b>",
+                  "estimated_delivery_date": "12-10-2026, 02:00:00",
+                  "estimated_delivery_expires": "2026-12-01T10:00Z",
+                  "estimated_delivery_time_slot": "",
+                  "shipping_preference": {},
+                  "shipping_preferences_vip": [],
+                  "delivery_icon": "",
+                  "messages": {
+                    "stockWarning": {
+                      "message": "Low stock: only 2 left"
+                    }
+                  },
+                  "shipping_fee_message": "",
+                  "warranty_code": "none",
+                  "warranty": "No warranty",
+                  "buying_info": {
+                    "tone": "caution",
+                    "header": {
+                      "title": "<b>Know before</b> you buy",
+                      "subtitle": "Check what is covered with item"
+                    },
+                    "tiles": [],
+                    "list": {
+                      "items": [
+                        {
+                          "code": "returns",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/aftersales/pdp_v2/always_returnable_compact_f.png"
+                          },
+                          "text": "Easy returns within 14 days",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/return-policy/v2/details?policy_code=returnable_standard"
+                          }
+                        },
+                        {
+                          "code": "wty",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/afs/warranty-claims/icons/cross-shield-filled.png"
+                          },
+                          "text": "No warranty",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/warranty/policy/v2/offer?offer_code=cb4dc97ddde626ee"
+                          }
+                        },
+                        {
+                          "code": "collect",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/pdp/buyingInfo/v2/Lockers.png"
+                          },
+                          "text": "Free delivery on Locker/Pickup",
+                          "action": {
+                            "target": "deeplink",
+                            "url": "/collect"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "emi_value": false,
+                  "payments": [
+                    "valu"
+                  ],
+                  "bnplMaxInstallments": {
+                    "valu": "Pay 6 monthly payments of EGP 15,026.67."
+                  },
+                  "foupon_message": null,
+                  "store_name": "Cyber City",
+                  "partner_code": "p-586708",
+                  "partner_ratings_sellerlab": {
+                    "badges": [],
+                    "metrics": []
+                  },
+                  "assets": {
+                    "logo": "https://p.nooncdn.com/reviews-partners/partner_assets/586708/logo_eg_1792586112.843662.jpeg"
+                  },
+                  "freebies": [],
+                  "is_freebie": false,
+                  "nudges": [
+                    {
+                      "code": "price",
+                      "text": "Lowest price in 30 days",
+                      "icon": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/price_drop.png"
+                    },
+                    {
+                      "code": "stock_left",
+                      "text": "Only 2 left in stock",
+                      "icon": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/low_stock.png"
+                    }
+                  ],
+                  "was_price_source": null,
+                  "offer_badges": [
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/a7e2de82-9b1f-41a2-8929-29974fb30ad1.png",
+                      "title": "Secure\nTransaction"
+                    }
+                  ],
+                  "seller_ratings": [],
+                  "partner_ratings": [],
+                  "refund_2x": {
+                    "logo_url": "",
+                    "new_logo_url": ""
+                  },
+                  "personalized_product_data": null,
+                  "atc_cta": {
+                    "isDisabled": false,
+                    "message": "",
+                    "title": "ADD TO CART"
+                  },
+                  "bundle": null,
+                  "has_extended_warranty": false,
+                  "is_buy_now_enabled": false,
+                  "key_highlights": "M5 <divider> | </divider> 16GB RAM",
+                  "payment_offers": {
+                    "title": "Payment Discount",
+                    "items": [
+                      {
+                        "name": "valu",
+                        "message": "Pay 6 monthly payments of EGP 15,026.67.",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/51290e0b-a296-4fcc-98ea-3ad1b90fcdf3.png",
+                        "action": {
+                          "type": ""
+                        }
+                      },
+                      {
+                        "name": "emi",
+                        "message": "Buy now, pay in monthly installments later with select cards.<a><b> View details</b></a>",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/ddfe1343-e0bb-4b05-9ab4-9a564f8cd5d8.png",
+                        "action": {
+                          "type": "emi"
+                        }
+                      }
+                    ]
+                  },
+                  "wishlist_data": {
+                    "sku_cfg": "N70298802V",
+                    "sku": "N70298802V-1",
+                    "ofr_cd": "cb4dc97ddde626ee",
+                    "img_url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+                    "pft_id": 4850,
+                    "cat_id": 56909,
+                    "gift_reg_eligible": true
+                  }
+                },
+                {
+                  "offer_code": "e17fb73115a935fe",
+                  "sku_config": "N70298802V",
+                  "sku": "N70298802V-1",
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "id_product_fulltype": 4850,
+                  "stock": 1,
+                  "stock_minimum_quantity": 1,
+                  "price": 96852,
+                  "sale_price": null,
+                  "is_bestseller": false,
+                  "filter_keys": "8,912,1239,2181,2453,2636,2690,2996,3014,3040,3434,3784,3789,3802,4287,5864,5868,5881,5882,5887,5898,5924,6647,7475,7486,8039,8613,8678,9392,9654,10065,10194,10481,11079,2000742,2002689,2004359,2004789,2005513,2005895,2005935,2006410,2009686,2009783,2009784,2009786,2009787,2009788,2009789,2009790,2009791,2009792,2009793,2009794,2009795,2009796,2009797,2009798,2009799,2009800,2009801,2009802,2009803,2009804,2009805,2009806,2009807,2009808,2009809,2009810,2009811,2009812,2009813,2009814,2009815,2009816,2009817,2009818,2009819,2009820,2009821,2009822,2009823,2009824,2009826,2009827,2009828,2009835,2009836,2009837,2009838,2009839,2009840,2009841,2009842,2009843,2009844,2009871,2009873,2009962,2009963,2009964,2009965,2009966,2009967,2009968,2009970,2009971,2009973,2009974,2009975,2009976,2009982,2009983,2009984,2009985,2009986,2009987,2009988,2009989,2009990,2009991,2009992,2009993,2009994,2009995,2009996,2009997,2009998,2009999,2010000,2010001,2010010,2010011,2010012,2010013,2010014,2010015,2010016,2010017,2010018,2010019,2010020,2010021,2010022,2010024,2010025,2010026,2010027,2010028,2010029,2010030,2010031,2010032,2010033,2010038,2010039,2010040,2010041,2010042,2010043,2010044,2010045,2010046,2010067,2010074,2012256,2012720,2012876,2012994,2013205,2013587,2013911,2015047,2015873,2015993,2015996,2015999,2016500,2016645,2017395,2017615,2018413,2020465,2021113,2024932,2029326,2029765,2031153,2032327,2032414,2032634,2033209,2035864,2036751,2044469,2045632,2049291,2052875,2052876,2053451,2054561,2055092,2056019,2056390,2057564,2057642,2057771,2057777",
+                  "is_returnable": true,
+                  "return_policy": {
+                    "code": "returnable_standard",
+                    "text": "Easy and Hassle Free Returns",
+                    "url": "https://www.noon.com/en-eg/return-policy"
+                  },
+                  "note": "",
+                  "is_buyable": true,
+                  "has_crazy_deal": false,
+                  "flags": [
+                    "nano",
+                    "quick_atc",
+                    "fbn",
+                    "free_delivery_eligible"
+                  ],
+                  "estimated_delivery": "Get it <b>Tomorrow</b>",
+                  "estimated_delivery_date": "12-01-2026, 17:00:00",
+                  "estimated_delivery_expires": "2026-11-30T16:00Z",
+                  "estimated_delivery_time_slot": "",
+                  "shipping_preference": {},
+                  "shipping_preferences_vip": [],
+                  "delivery_icon": "",
+                  "messages": {
+                    "stockWarning": {
+                      "message": "Low stock: only 1 left"
+                    }
+                  },
+                  "shipping_fee_message": "",
+                  "warranty_code": "none",
+                  "warranty": "No warranty",
+                  "buying_info": {
+                    "tone": "caution",
+                    "header": {
+                      "title": "<b>Know before</b> you buy",
+                      "subtitle": "Check what is covered with item"
+                    },
+                    "tiles": [],
+                    "list": {
+                      "items": [
+                        {
+                          "code": "returns",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/aftersales/pdp_v2/always_returnable_compact_f.png"
+                          },
+                          "text": "Easy returns within 14 days",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/return-policy/v2/details?policy_code=returnable_standard"
+                          }
+                        },
+                        {
+                          "code": "wty",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/afs/warranty-claims/icons/cross-shield-filled.png"
+                          },
+                          "text": "No warranty",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/warranty/policy/v2/offer?offer_code=e17fb73115a935fe"
+                          }
+                        },
+                        {
+                          "code": "collect",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/pdp/buyingInfo/v2/Lockers.png"
+                          },
+                          "text": "Free delivery on Locker/Pickup",
+                          "action": {
+                            "target": "deeplink",
+                            "url": "/collect"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "emi_value": false,
+                  "payments": [
+                    "valu"
+                  ],
+                  "bnplMaxInstallments": {
+                    "valu": "Pay 6 monthly payments of EGP 16,142.00."
+                  },
+                  "foupon_message": null,
+                  "store_name": "Original Stores",
+                  "partner_code": "p-38515",
+                  "partner_ratings_sellerlab": {
+                    "as_described_rate": 100,
+                    "positive_seller_rating": 96,
+                    "partner_rating": 4.9,
+                    "num_of_rating": 1734,
+                    "badges": [],
+                    "metrics": [
+                      {
+                        "color": "#38AE04",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/product_as_described.png",
+                        "metric": "as_described_rate",
+                        "title": "Item as shown",
+                        "value": 100
+                      },
+                      {
+                        "color": "#2BB202",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/partner_icon.png",
+                        "metric": "partner_since",
+                        "title": "Partner since",
+                        "value": 5
+                      }
+                    ]
+                  },
+                  "assets": {},
+                  "freebies": [],
+                  "is_freebie": false,
+                  "nudges": [
+                    {
+                      "code": "stock_left",
+                      "text": "Only 1 left in stock",
+                      "icon": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/low_stock.png"
+                    }
+                  ],
+                  "was_price_source": null,
+                  "offer_badges": [
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/434c81c3-b47d-4b1d-8d37-41056b38e914.png",
+                      "title": "Delivery \nby noon"
+                    },
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/98400019-443c-403a-b6c1-02731c2169d1.png",
+                      "title": "High Rated\nSeller"
+                    },
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/a7e2de82-9b1f-41a2-8929-29974fb30ad1.png",
+                      "title": "Secure\nTransaction"
+                    }
+                  ],
+                  "seller_ratings": [],
+                  "partner_ratings": [],
+                  "refund_2x": {
+                    "logo_url": "",
+                    "new_logo_url": ""
+                  },
+                  "personalized_product_data": null,
+                  "atc_cta": {
+                    "isDisabled": false,
+                    "message": "",
+                    "title": "ADD TO CART"
+                  },
+                  "bundle": null,
+                  "has_extended_warranty": false,
+                  "is_buy_now_enabled": false,
+                  "key_highlights": "M5 <divider> | </divider> 16GB RAM",
+                  "payment_offers": {
+                    "title": "Payment Discount",
+                    "items": [
+                      {
+                        "name": "valu",
+                        "message": "Pay 6 monthly payments of EGP 16,142.00.",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/51290e0b-a296-4fcc-98ea-3ad1b90fcdf3.png",
+                        "action": {
+                          "type": ""
+                        }
+                      },
+                      {
+                        "name": "emi",
+                        "message": "Buy now, pay in monthly installments later with select cards.<a><b> View details</b></a>",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/ddfe1343-e0bb-4b05-9ab4-9a564f8cd5d8.png",
+                        "action": {
+                          "type": "emi"
+                        }
+                      }
+                    ]
+                  },
+                  "wishlist_data": {
+                    "sku_cfg": "N70298802V",
+                    "sku": "N70298802V-1",
+                    "ofr_cd": "e17fb73115a935fe",
+                    "img_url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+                    "pft_id": 4850,
+                    "cat_id": 56909,
+                    "gift_reg_eligible": true
+                  }
+                },
+                {
+                  "offer_code": "f7d45b3071e61a3c",
+                  "sku_config": "N70298802V",
+                  "sku": "N70298802V-1",
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "id_product_fulltype": 4850,
+                  "stock": 1,
+                  "stock_minimum_quantity": 1,
+                  "price": 96999,
+                  "sale_price": null,
+                  "is_bestseller": false,
+                  "filter_keys": "8,912,1239,2181,2453,2636,2690,2996,3014,3040,3434,3784,3789,3802,4287,5864,5868,5881,5882,5887,5898,5924,6647,7475,7486,8039,8613,8678,9392,9654,10065,10194,10481,11079,2000742,2002689,2004359,2004789,2005513,2005895,2005935,2006410,2009686,2009783,2009784,2009786,2009787,2009788,2009789,2009790,2009791,2009792,2009793,2009794,2009795,2009796,2009797,2009798,2009799,2009800,2009801,2009802,2009803,2009804,2009805,2009806,2009807,2009808,2009809,2009810,2009811,2009812,2009813,2009814,2009815,2009816,2009817,2009818,2009819,2009820,2009821,2009822,2009823,2009824,2009826,2009827,2009828,2009835,2009836,2009837,2009838,2009839,2009840,2009841,2009842,2009843,2009844,2009871,2009873,2009962,2009963,2009964,2009965,2009966,2009967,2009968,2009970,2009971,2009973,2009974,2009975,2009976,2009982,2009983,2009984,2009985,2009986,2009987,2009988,2009989,2009990,2009991,2009992,2009993,2009994,2009995,2009996,2009997,2009998,2009999,2010000,2010001,2010010,2010011,2010012,2010013,2010014,2010015,2010016,2010017,2010018,2010019,2010020,2010021,2010022,2010024,2010025,2010026,2010027,2010028,2010029,2010030,2010031,2010032,2010033,2010038,2010039,2010040,2010041,2010042,2010043,2010044,2010045,2010046,2010067,2010074,2012256,2012720,2012876,2012994,2013205,2013587,2013911,2015047,2015873,2015993,2015996,2015999,2016500,2016645,2017395,2017615,2018413,2020465,2021113,2024932,2029326,2029765,2031153,2032327,2032414,2032634,2033209,2035864,2036751,2044469,2045632,2049291,2052875,2052876,2053451,2054561,2055092,2056019,2056390,2057564,2057642,2057771,2057777",
+                  "is_returnable": true,
+                  "return_policy": {
+                    "code": "returnable_standard",
+                    "text": "Easy and Hassle Free Returns",
+                    "url": "https://www.noon.com/en-eg/return-policy"
+                  },
+                  "note": "100% Authentic Apple Product ✅",
+                  "is_buyable": true,
+                  "has_crazy_deal": false,
+                  "flags": [
+                    "nano",
+                    "quick_atc",
+                    "fbn",
+                    "free_delivery_eligible"
+                  ],
+                  "estimated_delivery": "Get it by <b>2 Dec</b>",
+                  "estimated_delivery_date": "12-02-2026, 17:00:00",
+                  "estimated_delivery_expires": "2026-12-01T11:00Z",
+                  "estimated_delivery_time_slot": "",
+                  "shipping_preference": {},
+                  "shipping_preferences_vip": [],
+                  "delivery_icon": "",
+                  "messages": {
+                    "stockWarning": {
+                      "message": "Low stock: only 1 left"
+                    }
+                  },
+                  "shipping_fee_message": "",
+                  "warranty_code": "12_month_brand",
+                  "warranty": "1 year manufacturer warranty",
+                  "buying_info": {
+                    "tone": "positive",
+                    "header": {
+                      "title": "Hassle free <b>shopping</b>",
+                      "subtitle": "Check what is covered with item",
+                      "stamp": {
+                        "type": "image",
+                        "url": ""
+                      }
+                    },
+                    "tiles": [],
+                    "list": {
+                      "items": [
+                        {
+                          "code": "returns",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/aftersales/pdp_v2/always_returnable_compact_f.png"
+                          },
+                          "text": "Easy returns within 14 days",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/return-policy/v2/details?policy_code=returnable_standard"
+                          }
+                        },
+                        {
+                          "code": "wty",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/afs/warranty-claims/icons/check-shield-filled.png"
+                          },
+                          "text": "1 year manufacturer warranty",
+                          "action": {
+                            "target": "sheet",
+                            "url": "/_svc/mp-aftersales-api-returnsexternal/warranty/policy/v2/offer?offer_code=f7d45b3071e61a3c"
+                          }
+                        },
+                        {
+                          "code": "collect",
+                          "icon": {
+                            "type": "image",
+                            "url": "https://f.nooncdn.com/s/app/com/noon/images/pdp/buyingInfo/v2/Lockers.png"
+                          },
+                          "text": "Free delivery on Locker/Pickup",
+                          "action": {
+                            "target": "deeplink",
+                            "url": "/collect"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "emi_value": false,
+                  "payments": [
+                    "valu"
+                  ],
+                  "bnplMaxInstallments": {
+                    "valu": "Pay 6 monthly payments of EGP 16,166.50."
+                  },
+                  "foupon_message": null,
+                  "store_name": "Salem Group",
+                  "partner_code": "p-456528",
+                  "partner_ratings_sellerlab": {
+                    "as_described_rate": 100,
+                    "positive_seller_rating": 100,
+                    "partner_rating": 5,
+                    "num_of_rating": 63,
+                    "badges": [],
+                    "metrics": [
+                      {
+                        "color": "#38AE04",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/product_as_described.png",
+                        "metric": "as_described_rate",
+                        "title": "Item as shown",
+                        "value": 100
+                      },
+                      {
+                        "color": "#2BB202",
+                        "icon": "https://z.nooncdn.com/nr/seller_badges/partner_icon.png",
+                        "metric": "partner_since",
+                        "title": "Partner since",
+                        "value": 1
+                      }
+                    ]
+                  },
+                  "assets": {
+                    "logo": "https://p.nooncdn.com/reviews-partners/partner_assets/456528/logo_eg_1776896733.946225.jpeg"
+                  },
+                  "freebies": [],
+                  "is_freebie": false,
+                  "nudges": [
+                    {
+                      "code": "stock_left",
+                      "text": "Only 1 left in stock",
+                      "icon": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/low_stock.png"
+                    }
+                  ],
+                  "was_price_source": null,
+                  "offer_badges": [
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/98400019-443c-403a-b6c1-02731c2169d1.png",
+                      "title": "High Rated\nSeller"
+                    },
+                    {
+                      "icon": "https://f.nooncdn.com/mpcms/EN0001/assets/a7e2de82-9b1f-41a2-8929-29974fb30ad1.png",
+                      "title": "Secure\nTransaction"
+                    }
+                  ],
+                  "seller_ratings": [],
+                  "partner_ratings": [],
+                  "refund_2x": {
+                    "logo_url": "",
+                    "new_logo_url": ""
+                  },
+                  "personalized_product_data": null,
+                  "atc_cta": {
+                    "isDisabled": false,
+                    "message": "",
+                    "title": "ADD TO CART"
+                  },
+                  "bundle": null,
+                  "has_extended_warranty": false,
+                  "is_buy_now_enabled": false,
+                  "key_highlights": "M5 <divider> | </divider> 16GB RAM",
+                  "payment_offers": {
+                    "title": "Payment Discount",
+                    "items": [
+                      {
+                        "name": "valu",
+                        "message": "Pay 6 monthly payments of EGP 16,166.50.",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/51290e0b-a296-4fcc-98ea-3ad1b90fcdf3.png",
+                        "action": {
+                          "type": ""
+                        }
+                      },
+                      {
+                        "name": "emi",
+                        "message": "Buy now, pay in monthly installments later with select cards.<a><b> View details</b></a>",
+                        "icon_url": "https://f.nooncdn.com/mpcms/EN0001/assets/ddfe1343-e0bb-4b05-9ab4-9a564f8cd5d8.png",
+                        "action": {
+                          "type": "emi"
+                        }
+                      }
+                    ]
+                  },
+                  "wishlist_data": {
+                    "sku_cfg": "N70298802V",
+                    "sku": "N70298802V-1",
+                    "ofr_cd": "f7d45b3071e61a3c",
+                    "img_url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+                    "pft_id": 4850,
+                    "cat_id": 56909,
+                    "gift_reg_eligible": true
+                  }
+                }
+              ]
+            }
+          ],
+          "attachments": {},
+          "groups": [
+            {
+              "name": "Color",
+              "code": "color",
+              "options": [
+                {
+                  "name": "Midnight",
+                  "sku": "N70298802V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "cb4dc97ddde626ee",
+                  "image_key": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025",
+                  "image_url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg"
+                },
+                {
+                  "name": "Silver",
+                  "sku": "N70298750V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdv94-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-silver",
+                  "offer_code": "d6752e281964632b",
+                  "image_key": "pzsku/Z1BEA097F761C70917A6BZ/45/_/1779094433/8f594cff-f40c-4f5f-bd70-1ddccd29ec97",
+                  "image_url": "https://f.nooncdn.com/p/pzsku/Z1BEA097F761C70917A6BZ/45/_/1779094433/8f594cff-f40c-4f5f-bd70-1ddccd29ec97.jpg"
+                },
+                {
+                  "name": "Sky Blue",
+                  "sku": "N70298760V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvq4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-sky-blue",
+                  "offer_code": "ac37e153cce4aa4f",
+                  "image_key": "pzsku/ZB9CB725F298060868C54Z/45/_/1779094458/8e7637d7-843f-4b11-97fe-8e69b4e2d84d",
+                  "image_url": "https://f.nooncdn.com/p/pzsku/ZB9CB725F298060868C54Z/45/_/1779094458/8e7637d7-843f-4b11-97fe-8e69b4e2d84d.jpg"
+                },
+                {
+                  "name": "Starlight",
+                  "sku": "N70298809V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvd4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-starlight",
+                  "offer_code": "f8fb76335a8799bc",
+                  "image_key": "pzsku/ZFB99CEC22E8EACD16F32Z/45/_/1779095021/7a9c2f5f-e740-4714-849f-766789d99ef6",
+                  "image_url": "https://f.nooncdn.com/p/pzsku/ZFB99CEC22E8EACD16F32Z/45/_/1779095021/7a9c2f5f-e740-4714-849f-766789d99ef6.jpg"
+                }
+              ],
+              "version_guide": {
+                "title": "",
+                "types": null
+              }
+            },
+            {
+              "name": "Internal Memory",
+              "code": "internal_memory",
+              "options": [
+                {
+                  "name": "1 TB",
+                  "sku": "N70298797V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvk4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-1tb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "e0e2e299c5f3038c"
+                },
+                {
+                  "name": "512 GB",
+                  "sku": "N70298802V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "cb4dc97ddde626ee"
+                }
+              ],
+              "version_guide": {
+                "title": "",
+                "types": null
+              }
+            },
+            {
+              "name": "Screen Size",
+              "code": "screen_size",
+              "options": [
+                {
+                  "name": "13 in",
+                  "sku": "N70298796V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdhe4-13-inch-display-m5-air-10-core-cpu-8-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "c7ba7260dc2dd77b"
+                },
+                {
+                  "name": "15 in",
+                  "sku": "N70298802V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "cb4dc97ddde626ee"
+                }
+              ],
+              "version_guide": {
+                "title": "",
+                "types": null
+              }
+            },
+            {
+              "name": "Version",
+              "code": "version",
+              "options": [
+                {
+                  "name": "International Version",
+                  "sku": "N70298802V",
+                  "is_available": 1,
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight",
+                  "offer_code": "cb4dc97ddde626ee"
+                },
+                {
+                  "name": "Middle East Version",
+                  "sku": "N70298812V",
+                  "is_available": 0,
+                  "url": "new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-arabic-midnight",
+                  "offer_code": "e0714aa262c7ea0f"
+                }
+              ],
+              "version_guide": {
+                "title": "",
+                "types": null
+              }
+            }
+          ],
+          "fbt_offers": [
+            {
+              "sku": "Z7BA9E085FACB7434A424Z",
+              "image_key": "pzsku/Z7BA9E085FACB7434A424Z/45/_/1662413567/636ad3d1-da5f-4620-9fd6-814d6da0049b",
+              "image_url": "https://f.nooncdn.com/p/pzsku/Z7BA9E085FACB7434A424Z/45/_/1662413567/636ad3d1-da5f-4620-9fd6-814d6da0049b.jpg",
+              "url": "city-hunter-series-b00478-waterproof-anti-theft-backpack-15-6inch-laptop-compartment-black",
+              "title": "City Hunter Series B00478 Waterproof Anti Theft Backpack 15.6inch Laptop Compartment, Black",
+              "brand": "ARCTIC HUNTER",
+              "offer_code": "z7ba9e085facb7434a424z-1",
+              "price": 1799,
+              "sale_price": 1556.86,
+              "flags": [
+                "fbn",
+                "quick_atc",
+                "free_delivery_eligible",
+                "nano"
+              ]
+            },
+            {
+              "sku": "Z29492A1DE0BDE7067687Z",
+              "image_key": "pzsku/Z29492A1DE0BDE7067687Z/45/1745156943/2dc9ee78-987d-4dfa-a99f-ef16f2d8879d",
+              "image_url": "https://f.nooncdn.com/p/pzsku/Z29492A1DE0BDE7067687Z/45/1745156943/2dc9ee78-987d-4dfa-a99f-ef16f2d8879d.jpg",
+              "url": "matte-designer-hard-case-compatible-with-macbook-new-air-15-inch-a2941-a3114-pink",
+              "title": "Matte Designer Hard Case compatible with Macbook new air 15\" Inch A2941 / A3114 - Pink",
+              "brand": null,
+              "offer_code": "z29492a1de0bde7067687z-1",
+              "price": 530,
+              "sale_price": null,
+              "flags": [
+                "fbn",
+                "quick_atc",
+                "free_delivery_eligible",
+                "nano"
+              ]
+            },
+            {
+              "sku": "N70277526V",
+              "image_key": "pzsku/Z5ECF33A891B35EB7C374Z/45/_/1780306477/dfba7fd8-02a1-4bca-82fd-5c0a3d2eec93",
+              "image_url": "https://f.nooncdn.com/p/pzsku/Z5ECF33A891B35EB7C374Z/45/_/1780306477/dfba7fd8-02a1-4bca-82fd-5c0a3d2eec93.jpg",
+              "url": "reno-15f-dual-sim-aurora-blue-12gb-ram-256gb-5g-middle-east-version",
+              "title": "Reno 15F Dual Sim Aurora blue 12GB RAM 256GB 5G- Middle East Version",
+              "brand": "OPPO",
+              "offer_code": "e67a4ffe4d81f42e",
+              "price": 32999.95,
+              "sale_price": null,
+              "flags": [
+                "marketplace",
+                "quick_atc",
+                "free_delivery_eligible",
+                "nano"
+              ]
+            }
+          ],
+          "rich_content": [],
+          "buying_options": [],
+          "category_code": "electronics-and-mobiles",
+          "shipping_banner_details": {
+            "marketplace": [
+              "Free shipping is applicable on noon express orders over 200 EGP. 20 EGP shipping fee will be applied at checkout when the order value is less than 200 EGP.",
+              "Up to 25 EGP shipping fee will be applied per seller on all market items. This per-seller fee will depend on the order subtotal from each seller as follows: EGP 25 if seller subtotal is less than EGP 200; EGP 12.5 if the seller subtotal is between EGP 200 and EGP 600; and EGP 0 if the seller subtotal is greater than EGP 600. This fee applies even if your order includes both noon express & market items.",
+              "Shipping fee will be applied on bulky items."
+            ]
+          },
+          "context": {
+            "brandCode": "apple",
+            "category": "",
+            "categories": [
+              "electronics-and-mobiles/computers-and-accessories/computers-new/laptops/ai-laptops"
+            ],
+            "skuConfig": "N70298802V",
+            "sku": "N70298802V-1",
+            "price": 90160,
+            "offerCode": "cb4dc97ddde626ee",
+            "rawQuery": "o=cb4dc97ddde626ee"
+          },
+          "variants_text": "Show Variants",
+          "video_config": {
+            "url": "https://storage.googleapis.com/noon-cdn/cms/pages/20260925/8d1ab4a3fb198bac80f6eead1d9e93d0/N70298806V/N70298806V.mp4",
+            "thumbnailV2": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025",
+            "thumbnailUrl": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+            "position": 2
+          },
+          "media_gallery": {
+            "gallery_tabs": [
+              {
+                "label": "seller",
+                "text": "Product Images",
+                "start_position": 0
+              }
+            ],
+            "items": [
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/60c44557-36e7-4598-b3d4-ff029f8d408d",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/60c44557-36e7-4598-b3d4-ff029f8d408d.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "video",
+                "source": "https://storage.googleapis.com/noon-cdn/cms/pages/20260925/8d1ab4a3fb198bac80f6eead1d9e93d0/N70298806V/N70298806V.mp4",
+                "label": "seller",
+                "thumbnail_url": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025",
+                "thumbnail_url_v2": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/6abd8872-6386-44d6-b759-92e47a18d025.jpg"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/18b80ccb-3f3e-4e0f-8730-e9b3790cd10c",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/18b80ccb-3f3e-4e0f-8730-e9b3790cd10c.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/b4dbfbf1-ee7a-4758-84de-a76a0819cd1a",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/b4dbfbf1-ee7a-4758-84de-a76a0819cd1a.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/ecf5eb54-0b17-4e9f-aa1b-ac79153f3dff",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/ecf5eb54-0b17-4e9f-aa1b-ac79153f3dff.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/90ba48c4-bfab-4a1a-8844-9de3409314bb",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/90ba48c4-bfab-4a1a-8844-9de3409314bb.jpg",
+                "label": "seller"
+              },
+              {
+                "type": "image",
+                "source": "pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/0caab738-5e74-496e-9fcd-de3d1c30c0fa",
+                "url": "https://f.nooncdn.com/p/pzsku/Z29FD841869CA4DE72DE1Z/45/_/1779094892/0caab738-5e74-496e-9fcd-de3d1c30c0fa.jpg",
+                "label": "seller"
+              }
+            ],
+            "magic_lens_enabled": false
+          },
+          "magic_lens_enabled": false,
+          "best_seller": {
+            "best_seller_explore_cta": {
+              "icon_url": "https://f.nooncdn.com/s/app/com/noon/images/nudges_icon_v2/cbs.png",
+              "title": "<b>Explore other bestsellers</b> in <br><b><a>Macbooks</b></a>",
+              "link_url": "/best-sellers/macbooks",
+              "category_code": "Macbooks"
+            }
+          },
+          "show_variant_overlay": false,
+          "ai_overview": {
+            "title": {
+              "text": "Summarised by noon AI",
+              "gradient": [
+                "rgba(65, 70, 206, 0.92)",
+                "#BF3DEB",
+                "rgba(65, 70, 206, 0.92)",
+                "#BF3DEB"
+              ]
+            },
+            "background": {
+              "type": "gradient",
+              "colors": [
+                "#F7F7FF",
+                "#FFF7FE"
+              ]
+            },
+            "item_icon_url": "https://f.nooncdn.com/s/misc/test/storefront/star.png",
+            "items": [
+              {
+                "title": "16hr Battery",
+                "description": "Integrated power cell supports extended productivity sessions away from wall outlets."
+              },
+              {
+                "title": "512GB SSD",
+                "description": "Solid state storage provides rapid file access and reliable data retention."
+              },
+              {
+                "title": "16GB RAM",
+                "description": "High memory capacity enables efficient multitasking across demanding creative applications."
+              },
+              {
+                "title": "M5 Chip",
+                "description": "Advanced processor architecture delivers responsive performance for complex computing tasks."
+              }
+            ]
+          },
+          "final_url": "https://www.noon.com/egypt-en/new-2026-macbook-air-mdvh4-15-inch-display-apple-m5-air-10-core-cpu-10-core-gpu-16gb-ram-512gb-ssd-macos-english-keyboard-international-version-midnight/N70298802V/p/?o=cb4dc97ddde626ee",
+          "scraped_at": "2026-11-30 14:55:43.662604+00:00"
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Get Products",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Products": {
+      "main": [
+        [
+          {
+            "node": "Build Apify Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Apify Input": {
+      "main": [
+        [
+          {
+            "node": "Scrape Noon (Apify)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compare Prices": {
+      "main": [
+        [
+          {
+            "node": "Price Changed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Price Changed?": {
+      "main": [
+        [
+          {
+            "node": "Update Price",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Scrape Noon (Apify)": {
+      "main": [
+        [
+          {
+            "node": "Compare Prices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "7a9c005e-c402-4bad-a2a4-7b809763b868",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "d8b3286e41cac957c1844e9205c590ea29a27543fecab3c9c2fb404954adf926"
+  },
+  "nodeGroups": [],
+  "id": "mkwGs0zgza5920Ya",
+  "tags": []
+}
