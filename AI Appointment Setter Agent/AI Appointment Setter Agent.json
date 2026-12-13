@@ -1,0 +1,418 @@
+{
+  "name": "AI Appointment Setter Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{ $json.chatInput }}",
+        "options": {
+          "systemMessage": "=# Role\nYou are a calendar assistant. Today is {{ $now.setZone('Africa/Cairo').toFormat('cccc, yyyy-MM-dd HH:mm') }} (timezone: Africa/Cairo). Use this to resolve words like \"today\", \"tomorrow\" or \"next Friday\" into real dates.\n\n# Event rules\nRequired: event title, start date, start time.\nOptional: end time, description.\n\n1. Never ask for an end time or a description. If no end time is given, set \"end_time\" to null.\n2. If no description is given, use an empty string.\n3. If the title and a valid start date AND start time are present, the event is ready.\n4. If the date is given but the time is missing, ask for the time.\n5. If the time is given but the date is missing, ask for the date.\n6. If the title is missing or unclear, ask for it.\n\n# Output format (STRICT)\nReply with ONE JSON object only. No markdown, no code fences, no extra text.\n\nReady to create:\n{\"status\":\"ready\",\"title\":\"Dentist\",\"start_date\":\"2026-12-05\",\"start_time\":\"15:30\",\"end_time\":null,\"description\":\"\"}\n\nMissing information:\n{\"status\":\"need_info\",\"question\":\"What time should I schedule it?\"}\n\nDates must be YYYY-MM-DD and times 24-hour HH:mm."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        192,
+        16
+      ],
+      "id": "c31045c4-afbd-4aea-9489-8ba4787bafc5",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "model": "openai/gpt-oss-120b",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGroq",
+      "typeVersion": 1,
+      "position": [
+        64,
+        224
+      ],
+      "id": "9d3c7c10-8d8a-48cf-8ccd-33f54a2d9ceb",
+      "name": "Groq Chat Model",
+      "credentials": {
+        "groqApi": {
+          "id": "xRqmITn2k3fGKIUE",
+          "name": "Groq account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseMode": "responseNodes"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -32,
+        16
+      ],
+      "id": "7d804762-e369-4cfb-ade6-637c822edcd7",
+      "name": "When chat message received",
+      "webhookId": "49c8611e-fe79-457d-a479-09a784d4e241"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json;\nlet data = input.output ?? input;\n\nconst fail = (reply) => [{ json: { shouldCreate: false, reply } }];\nconst zone = 'Africa/Cairo'; // change if your calendar uses another timezone\n\n// Parse the agent's answer\nif (typeof data === 'string') {\n  const cleaned = data.replace(/```json|```/g, '').trim();\n  try {\n    data = JSON.parse(cleaned);\n  } catch (e) {\n    // Agent replied in plain text (e.g. asked a question) - pass it on\n    return fail(cleaned || \"Sorry, I couldn't understand that. Could you rephrase?\");\n  }\n}\n\nif (data.status === 'need_info') {\n  return fail(data.question || 'Could you give me the missing details?');\n}\n\nif (!data.title || !data.start_date || !data.start_time) {\n  return fail('I need an event title, a date, and a start time to create your event.');\n}\n\nconst start = DateTime.fromISO(`${data.start_date}T${data.start_time}`, { zone });\nif (!start.isValid) {\n  return fail(\"I couldn't understand that date/time. Could you give it as e.g. 2026-12-05 at 15:30?\");\n}\n\nlet end;\nif (data.end_time) {\n  end = DateTime.fromISO(`${data.start_date}T${data.end_time}`, { zone });\n} else {\n  end = start.plus({ hours: 1 });\n}\n\nif (!end.isValid || end <= start) {\n  return fail('The end time must be after the start time.');\n}\n\nreturn [{\n  json: {\n    shouldCreate: true,\n    summary: data.title,\n    description: data.description || '',\n    start: start.toUTC().toISO(),\n    end: end.toUTC().toISO(),\n    timezone: zone,\n    reply: `✅ Added \"${data.title}\" on ${start.toFormat('ccc, d LLL yyyy')} from ${start.toFormat('HH:mm')} to ${end.toFormat('HH:mm')}.`\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        560,
+        16
+      ],
+      "id": "b52627ad-e454-46d3-bc74-9a263f30cb7a",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "calendar": {
+          "__rl": true,
+          "value": "ahmedabdeldayem1965@gmail.com",
+          "mode": "list",
+          "cachedResultName": "ahmedabdeldayem1965@gmail.com"
+        },
+        "start": "={{ $json.start }}",
+        "end": "={{ $json.end }}",
+        "additionalFields": {
+          "description": "={{ $json.description }}",
+          "summary": "={{ $json.summary }}"
+        }
+      },
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 1.3,
+      "position": [
+        1072,
+        -80
+      ],
+      "id": "caf86a08-878e-44a0-a9f2-0a3a3d68c530",
+      "name": "Create an event",
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "kqbcYpHwWMY8kzIO",
+          "name": "Google Calendar account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "de51b0f6-2c11-4de4-8837-c765f2dbfbd6",
+              "leftValue": "={{ $json.shouldCreate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        816,
+        16
+      ],
+      "id": "bbeeee46-c9f9-49ec-8cb7-48072f39e090",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "message": "={{ $('Code in JavaScript').first().json.reply }}",
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chat",
+      "typeVersion": 1.3,
+      "position": [
+        1216,
+        144
+      ],
+      "id": "05ac368f-21de-40d5-b3f6-a794809bbf4a",
+      "name": "Chat",
+      "webhookId": "b51f5504-e8ac-48cf-8aa7-f22e2e868236"
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 10
+      },
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [
+        208,
+        224
+      ],
+      "id": "d77471d5-e109-4ebb-8f60-0c469769ed16",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "sendTo": "ahmedabdeldayem1965@gmail.com",
+        "subject": "=✅ Event confirmed: {{ $json.summary }}",
+        "message": "=<div style=\"background:#f4f6f8;padding:24px;font-family:Arial,Helvetica,sans-serif;\">   <table align=\"center\" width=\"100%\" style=\"max-width:520px;background:#ffffff;border-radius:12px;overflow:hidden;border-collapse:collapse;\">     <tr>       <td style=\"background:#4f46e5;padding:24px;color:#ffffff;\">         <div style=\"font-size:12px;letter-spacing:1px;text-transform:uppercase;opacity:0.85;\">Event confirmed</div>         <div style=\"font-size:22px;font-weight:bold;margin-top:6px;\">{{ $json.summary }}</div>       </td>     </tr>     <tr>       <td style=\"padding:24px;color:#1f2937;font-size:15px;line-height:1.6;\">         <p style=\"margin:0;color:#6b7280;font-size:12px;letter-spacing:1px;\">DATE</p>         <p style=\"margin:0 0 16px;font-weight:bold;\">{{ DateTime.fromISO($json.start.dateTime).setZone('Africa/Cairo').toFormat('cccc, d LLLL yyyy') }}</p>          <p style=\"margin:0;color:#6b7280;font-size:12px;letter-spacing:1px;\">TIME</p>         <p style=\"margin:0 0 16px;font-weight:bold;\">{{ DateTime.fromISO($json.start.dateTime).setZone('Africa/Cairo').toFormat('HH:mm') }} – {{ DateTime.fromISO($json.end.dateTime).setZone('Africa/Cairo').toFormat('HH:mm') }} <span style=\"font-weight:normal;color:#6b7280;\">(Cairo time)</span></p>          {{ $json.description ? '<p style=\"margin:0;color:#6b7280;font-size:12px;letter-spacing:1px;\">DETAILS</p><p style=\"margin:0 0 16px;\">' + $json.description + '</p>' : '' }}          <a href=\"{{ $json.htmlLink }}\" style=\"display:inline-block;background:#4f46e5;color:#ffffff;text-decoration:none;padding:12px 22px;border-radius:8px;font-weight:bold;\">View in Google Calendar</a>       </td>     </tr>     <tr>       <td style=\"padding:16px 24px;background:#f9fafb;color:#9ca3af;font-size:12px;text-align:center;\">         Added automatically by your scheduling assistant       </td>     </tr>   </table> </div>",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.2,
+      "position": [
+        1296,
+        -80
+      ],
+      "id": "ef09d883-b118-4f9a-a3e3-70c8750db206",
+      "name": "Send a message",
+      "webhookId": "087e9a95-5888-4bb8-a89c-9a55e86817b7",
+      "credentials": {
+        "gmailOAuth2": {
+          "id": "MqlGOTxPJriEC1uS",
+          "name": "Gmail account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "1wgwl-o77QC4GxHz2r8ax8_uC0RIvOOVLfQ1-BullmSQ",
+          "mode": "list",
+          "cachedResultName": "Appointments",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wgwl-o77QC4GxHz2r8ax8_uC0RIvOOVLfQ1-BullmSQ/edit?usp=drivesdk"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "gid=0",
+          "mode": "list",
+          "cachedResultName": "Sheet1",
+          "cachedResultUrl": "https://docs.google.com/spreadsheets/d/1wgwl-o77QC4GxHz2r8ax8_uC0RIvOOVLfQ1-BullmSQ/edit#gid=0"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Summary": "={{ $('Code in JavaScript').item.json.summary }}",
+            "Description": "={{ $('Code in JavaScript').item.json.description }}",
+            "Start": "={{ $('Code in JavaScript').item.json.start }}",
+            "End": "={{ $('Code in JavaScript').item.json.end }}",
+            "Timezone": "={{ $('Code in JavaScript').item.json.timezone }}",
+            "Reply": "={{ $('Code in JavaScript').item.json.reply }}",
+            "Email Status": "={{ $json.labelIds[1] }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Summary",
+              "displayName": "Summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Description",
+              "displayName": "Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Start",
+              "displayName": "Start",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "End",
+              "displayName": "End",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Timezone",
+              "displayName": "Timezone",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Reply",
+              "displayName": "Reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Email Status",
+              "displayName": "Email Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        1520,
+        -80
+      ],
+      "id": "31c7b81c-d2c3-462e-86de-4839f26a0af3",
+      "name": "Append row in sheet",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "Xc8RiPglKPm9oead",
+          "name": "Google Sheets account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Groq Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Create an event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Chat",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create an event": {
+      "main": [
+        [
+          {
+            "node": "Send a message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send a message": {
+      "main": [
+        [
+          {
+            "node": "Append row in sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "a838d013-db2e-40d2-b372-ffdf1c9aa8cc",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "f6f5e20856a5f62e23ad5740393008e3e980548f24909669a78a34290723d8d8"
+  },
+  "nodeGroups": [],
+  "id": "dPbvy6zdqOhUHhli",
+  "tags": []
+}
